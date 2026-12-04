@@ -200,6 +200,103 @@ static void test_cands(void)
     int n = nbl_ice_cand_format(out, sizeof(out), inet_addr("10.78.1.215"), 51820);
     CHECK(n > 0 && !strcmp(out, "1 1 udp 2130706431 10.78.1.215 51820 typ host"));
     CHECK(nbl_ice_cand_parse(out, (size_t)n, &c) == 0 && c.ip == inet_addr("10.78.1.215"));
+    n = nbl_ice_cand_format_srflx(out, sizeof(out), inet_addr("92.255.102.2"), 40024, inet_addr("10.78.1.215"),
+                                  51820);
+    CHECK(n > 0 && n < NBL_ICE_CAND_LINE_CAP &&
+          !strcmp(out, "2 1 udp 1694498815 92.255.102.2 40024 typ srflx raddr 10.78.1.215 rport 51820"));
+    CHECK(nbl_ice_cand_parse(out, (size_t)n, &c) == 0 && c.ip == inet_addr("92.255.102.2") && c.port == 40024 &&
+          c.type == NBL_CAND_SRFLX && c.priority == NBL_ICE_PRIO_SRFLX);
+    /* the longest addresses still fit */
+    n = nbl_ice_cand_format_srflx(out, sizeof(out), inet_addr("255.255.255.255"), 65535,
+                                  inet_addr("255.255.255.254"), 65535);
+    CHECK(n > 0 && n < NBL_ICE_CAND_LINE_CAP);
+}
+
+/* ---------------- our server-reflexive address ---------------- */
+
+static uint8_t sent[64];
+static size_t sent_len;
+static int sent_n;
+static uint32_t sent_ip;
+
+static void cap_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *msg, size_t len)
+{
+    (void)ctx;
+    (void)port;
+    sent_ip = ip;
+    sent_n++;
+    sent_len = len < sizeof(sent) ? len : 0;
+    memcpy(sent, msg, sent_len);
+}
+
+/* the server's answer to the last request: XOR-MAPPED-ADDRESS ip:port */
+static size_t answer(uint8_t *buf, size_t cap, uint32_t ip, uint16_t port)
+{
+    nbl_stun_msg_t m;
+    CHECK(nbl_stun_parse(sent, sent_len, &m) == 0 && m.type == NBL_STUN_BINDING_REQ);
+    nbl_stun_wr_t w;
+    nbl_stun_begin(&w, buf, cap, NBL_STUN_BINDING_OK, m.txid);
+    nbl_stun_put_xor_addr(&w, ip, port);
+    return nbl_stun_finish(&w, NULL, 0);
+}
+
+static void test_srflx(void)
+{
+    nbl_srflx_t s;
+    memset(&s, 0, sizeof(s));
+    uint32_t srv = inet_addr("3.3.3.3"), me = inet_addr("92.255.102.2"), ip;
+    uint16_t port;
+    uint8_t buf[64];
+    nbl_stun_msg_t m;
+    sent_n = 0;
+    nbl_srflx_tick(&s, 1000, cap_send, NULL);
+    CHECK(sent_n == 0); /* no server */
+    nbl_srflx_set_server(&s, srv, 443, 1000);
+    nbl_srflx_tick(&s, 1000, cap_send, NULL);
+    CHECK(sent_n == 1 && sent_ip == srv && !nbl_srflx_get(&s, 1000, &ip, &port));
+    /* no answer: retries after 0.5, 1, 2 ... s, at most every refresh interval */
+    nbl_srflx_tick(&s, 1499, cap_send, NULL);
+    CHECK(sent_n == 1);
+    nbl_srflx_tick(&s, 1500, cap_send, NULL);
+    CHECK(sent_n == 2);
+    nbl_srflx_tick(&s, 2499, cap_send, NULL);
+    nbl_srflx_tick(&s, 2500, cap_send, NULL);
+    CHECK(sent_n == 3);
+    for (uint32_t t = 2500; t < 300000; t += 100) {
+        nbl_srflx_tick(&s, t, cap_send, NULL);
+    }
+    CHECK(sent_n < 3 + 300 / 25 + 8);
+    /* an answer from someone else, or to another request, is not ours */
+    uint32_t now = 300000;
+    size_t n = answer(buf, sizeof(buf), me, 40024);
+    CHECK(nbl_stun_parse(buf, n, &m) == 0);
+    CHECK(!nbl_srflx_on_stun(&s, &m, inet_addr("4.4.4.4"), 443, now));
+    CHECK(!nbl_srflx_on_stun(&s, &m, srv, 3478, now));
+    CHECK(nbl_srflx_on_stun(&s, &m, srv, 443, now));
+    CHECK(nbl_srflx_get(&s, now, &ip, &port) && ip == me && port == 40024);
+    CHECK(!nbl_srflx_on_stun(&s, &m, srv, 443, now)); /* a duplicate */
+    /* refreshed every 25 s; a new mapping replaces the old one */
+    int before = sent_n;
+    nbl_srflx_tick(&s, now + NBL_SRFLX_REFRESH_MS - 1, cap_send, NULL);
+    CHECK(sent_n == before);
+    now += NBL_SRFLX_REFRESH_MS;
+    nbl_srflx_tick(&s, now, cap_send, NULL);
+    CHECK(sent_n == before + 1);
+    n = answer(buf, sizeof(buf), me, 40030);
+    CHECK(nbl_stun_parse(buf, n, &m) == 0 && nbl_srflx_on_stun(&s, &m, srv, 443, now));
+    CHECK(nbl_srflx_get(&s, now, &ip, &port) && port == 40030);
+    /* the server stops answering: the address is dropped after NBL_SRFLX_VALID_MS */
+    for (uint32_t t = now; t < now + NBL_SRFLX_VALID_MS - 100; t += 100) {
+        nbl_srflx_tick(&s, t, cap_send, NULL);
+    }
+    CHECK(nbl_srflx_get(&s, now + NBL_SRFLX_VALID_MS - 100, &ip, &port));
+    nbl_srflx_tick(&s, now + NBL_SRFLX_VALID_MS, cap_send, NULL);
+    CHECK(!nbl_srflx_get(&s, now + NBL_SRFLX_VALID_MS, &ip, &port));
+    /* another server: asked at once */
+    before = sent_n;
+    nbl_srflx_set_server(&s, inet_addr("5.5.5.5"), 3478, now);
+    nbl_srflx_tick(&s, now, cap_send, NULL);
+    CHECK(sent_n == before + 1 && sent_ip == inet_addr("5.5.5.5"));
 }
 
 /* ---------------- two agents over a simulated network ---------------- */
@@ -384,6 +481,7 @@ int main(void)
     test_pion_fork();
     test_build();
     test_cands();
+    test_srflx();
     test_agents();
     printf("test_ice: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

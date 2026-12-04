@@ -111,7 +111,8 @@ typedef struct {
     char r_ufrag[NBL_ICE_CRED_CAP], r_pwd[NBL_ICE_CRED_CAP]; /* from the remote's last offer/answer */
     uint8_t r_sid[ICE_SID_LEN];
     bool r_has_sid;
-    bool send_cand;      /* our candidate goes out from the session loop, after the answer */
+    bool send_cand;      /* our candidates go out from the session loop, after the answer */
+    bool send_srflx;     /* the server-reflexive one, after the host candidate */
     nbl_ice_state_t ice_state; /* as tick() saw it last */
     int64_t ice_retry_us;
     int ice_backoff_s;
@@ -537,20 +538,31 @@ static bool sig_send_body(peer_t *p, signalexchange_Body_Type type)
     return sig_send(p, &b, type == signalexchange_Body_Type_OFFER ? "OFFER" : "ANSWER");
 }
 
-/* Our host candidate: our address on the local network and the shared UDP port */
-static bool sig_send_cand(peer_t *p)
+/* Our host candidate: our address on the local network and the shared UDP port. With srflx, our
+ * server-reflexive candidate instead: the address and port our NAT maps that socket to, which
+ * peers on other networks can reach. Not sent if both are the same (no NAT). An unknown srflx
+ * address stays pending (false) while the checks run: the STUN answer may still come. */
+static bool sig_send_cand(peer_t *p, bool srflx)
 {
-    uint32_t ip;
+    uint32_t ip, sip;
+    uint16_t sport;
     char line[NBL_ICE_CAND_LINE_CAP];
-    if (C.sig_state != SIG_UP || !C.sig || !nbl_p2p_local_ip(&ip) ||
-        nbl_ice_cand_format(line, sizeof(line), ip, NBL_P2P_PORT) < 0) {
+    if (C.sig_state != SIG_UP || !C.sig || !nbl_p2p_local_ip(&ip)) {
+        return true;
+    }
+    if (srflx && !nbl_p2p_srflx(&sip, &sport)) {
+        return nbl_p2p_state((int)(p - C.peers), NULL, NULL, NULL) != NBL_ICE_CHECKING;
+    }
+    if (!srflx ? nbl_ice_cand_format(line, sizeof(line), ip, NBL_P2P_PORT) < 0
+               : (sip == ip && sport == NBL_P2P_PORT) ||
+                     nbl_ice_cand_format_srflx(line, sizeof(line), sip, sport, ip, NBL_P2P_PORT) < 0) {
         return true;
     }
     signalexchange_Body b = signalexchange_Body_init_zero;
     b.type = signalexchange_Body_Type_CANDIDATE;
     b.payload.funcs.encode = cb_enc_str;
     b.payload.arg = line;
-    return sig_send(p, &b, "CANDIDATE");
+    return sig_send(p, &b, srflx ? "CANDIDATE srflx" : "CANDIDATE host");
 }
 
 /* ICE credentials "ufrag:pwd" in an offer or answer. A new remote session (other credentials or
@@ -585,7 +597,7 @@ static void ice_on_offer_answer(peer_t *p, const char *payload, const sid_arg_t 
     if (new_session || st == NBL_ICE_IDLE || st == NBL_ICE_FAILED) {
         bool controlling = strcmp(C.pub_b64, p->key) > 0;
         nbl_p2p_start((int)(p - C.peers), p->ice_ufrag, p->ice_pwd, uf, pw, controlling);
-        p->send_cand = true;
+        p->send_cand = p->send_srflx = true;
     }
 }
 
@@ -891,8 +903,11 @@ static void sig_flush_answers(void)
     }
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
-        if (p->used && p->send_cand && !p->need_answer && sig_send_cand(p)) {
+        if (p->used && p->send_cand && !p->need_answer && sig_send_cand(p, false)) {
             p->send_cand = false;
+        }
+        if (p->used && p->send_srflx && !p->send_cand && !p->need_answer && sig_send_cand(p, true)) {
+            p->send_srflx = false;
         }
     }
 }
@@ -1138,6 +1153,11 @@ static void apply_sync(const uint8_t *pt, size_t len)
     if (nm->has_signal) {
         sig_want(nm->signal_uri, nm->signal_protocol);
     }
+#if CONFIG_NBL_P2P
+    if (nm->has_stun) {
+        nbl_p2p_set_stun(nm->stun_host, nm->stun_port);
+    }
+#endif
     if (nm->has_map) {
         apply_map(nm);
     }
@@ -1328,7 +1348,7 @@ static void session_end(void)
     for (int i = 0; i < MAX_PEERS; i++) {
         C.peers[i].offers = 0;
         C.peers[i].need_answer = false;
-        C.peers[i].send_cand = false;
+        C.peers[i].send_cand = C.peers[i].send_srflx = false;
     }
 }
 

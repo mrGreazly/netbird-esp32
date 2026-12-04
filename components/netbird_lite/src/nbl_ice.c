@@ -153,6 +153,17 @@ int nbl_ice_cand_format(char *out, size_t cap, uint32_t ip, uint16_t port)
     return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
+int nbl_ice_cand_format_srflx(char *out, size_t cap, uint32_t ip, uint16_t port, uint32_t bip, uint16_t bport)
+{
+    uint8_t b[4], r[4];
+    memcpy(b, &ip, 4);
+    memcpy(r, &bip, 4);
+    int n = snprintf(out, cap, "2 1 udp %lu %u.%u.%u.%u %u typ srflx raddr %u.%u.%u.%u rport %u",
+                     (unsigned long)NBL_ICE_PRIO_SRFLX, b[0], b[1], b[2], b[3], (unsigned)port, r[0], r[1], r[2],
+                     r[3], (unsigned)bport);
+    return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
 /* ---------------- Agent ---------------- */
 
 void nbl_ice_gen_creds(char ufrag[NBL_ICE_UFRAG_LEN + 1], char pwd[NBL_ICE_PWD_LEN + 1])
@@ -513,6 +524,71 @@ bool nbl_ice_path(const nbl_ice_t *a, uint32_t *ip, uint16_t *port)
     }
     *ip = a->pairs[a->selected].ip;
     *port = a->pairs[a->selected].port;
+    return true;
+}
+
+/* ---------------- Server-reflexive address ---------------- */
+
+void nbl_srflx_set_server(nbl_srflx_t *s, uint32_t ip, uint16_t port, uint32_t now)
+{
+    if (s->server_ip == ip && s->server_port == port) {
+        return;
+    }
+    memset(s, 0, sizeof(*s));
+    s->server_ip = ip;
+    s->server_port = port;
+    s->last_ms = now; /* wait_ms 0: due now */
+}
+
+void nbl_srflx_tick(nbl_srflx_t *s, uint32_t now, nbl_ice_send_fn send, void *ctx)
+{
+    if (s->have && since(now, s->ok_ms) >= NBL_SRFLX_VALID_MS) {
+        s->have = false;
+    }
+    if (!s->server_ip || since(now, s->last_ms) < s->wait_ms) {
+        return;
+    }
+    nbl_random(s->txid, sizeof(s->txid));
+    uint8_t buf[32];
+    nbl_stun_wr_t w;
+    nbl_stun_begin(&w, buf, sizeof(buf), NBL_STUN_BINDING_REQ, s->txid);
+    size_t n = nbl_stun_finish(&w, NULL, 0);
+    if (n) {
+        send(ctx, s->server_ip, s->server_port, buf, n);
+    }
+    s->pending = true;
+    s->last_ms = now;
+    if (s->wait_ms < NBL_SRFLX_RETRY_MS) {
+        s->wait_ms = NBL_SRFLX_RETRY_MS;
+    } else if (s->wait_ms < NBL_SRFLX_REFRESH_MS) {
+        s->wait_ms = s->wait_ms * 2 < NBL_SRFLX_REFRESH_MS ? s->wait_ms * 2 : NBL_SRFLX_REFRESH_MS;
+    }
+}
+
+bool nbl_srflx_on_stun(nbl_srflx_t *s, const nbl_stun_msg_t *m, uint32_t ip, uint16_t port, uint32_t now)
+{
+    if (!s->pending || ip != s->server_ip || port != s->server_port || memcmp(m->txid, s->txid, NBL_STUN_TXID)) {
+        return false;
+    }
+    s->pending = false;
+    if (m->type == NBL_STUN_BINDING_OK && m->has_addr && m->addr_ip && m->addr_port) {
+        s->have = true;
+        s->ip = m->addr_ip;
+        s->port = m->addr_port;
+        s->ok_ms = now;
+        s->last_ms = now;
+        s->wait_ms = NBL_SRFLX_REFRESH_MS;
+    }
+    return true;
+}
+
+bool nbl_srflx_get(const nbl_srflx_t *s, uint32_t now, uint32_t *ip, uint16_t *port)
+{
+    if (!s->have || since(now, s->ok_ms) >= NBL_SRFLX_VALID_MS) {
+        return false;
+    }
+    *ip = s->ip;
+    *port = s->port;
     return true;
 }
 

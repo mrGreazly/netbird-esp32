@@ -27,11 +27,12 @@ menu "netbird-lite"
             are ignored and reported in the log.
 
     config NBL_P2P
-        bool "Direct connections to peers in the same network (ICE)"
+        bool "Direct connections to peers (ICE)"
         default y
         help
-            Peers that can reach each other directly (for example in the same LAN) exchange
-            WireGuard packets over UDP port 51820 instead of the relay. The relay connection
+            Peers that can reach each other directly (in the same LAN, or through ordinary NAT
+            with the help of the STUN server in the network map) exchange WireGuard packets
+            over UDP port 51820 instead of the relay. The relay connection
             stays up and takes over when the direct path fails. Costs about 2.5 KB of RAM
             for 4 peers. Without it all traffic goes through the relay.
 

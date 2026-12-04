@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "nbl_netmap.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "nbl_mgmt.pb.h"
@@ -116,6 +117,48 @@ static bool cb_relay_url(pb_istream_t *s, const pb_field_t *f, void **arg)
     return true;
 }
 
+static bool skip_rest(pb_istream_t *s)
+{
+    return pb_read(s, NULL, s->bytes_left);
+}
+
+/* NetbirdConfig.stuns: the first "stun:host[:port]" over UDP, the only kind of STUN server used */
+static bool cb_stun(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    char uri[NBL_NM_URI_CAP] = "";
+    nbl_pb_str_t a = {uri, sizeof(uri), false, false};
+    management_HostConfig h = management_HostConfig_init_zero;
+    h.uri.funcs.decode = nbl_pb_decode_str;
+    h.uri.arg = &a;
+    if (!pb_decode(s, management_HostConfig_fields, &h)) {
+        return skip_rest(s); /* a broken entry costs only itself */
+    }
+    if (nm->has_stun || a.bad || h.protocol != 0 || strncmp(uri, "stun:", 5) != 0) {
+        return true;
+    }
+    const char *host = uri + 5;
+    const char *colon = strchr(host, ':');
+    size_t hl = colon ? (size_t)(colon - host) : strlen(host);
+    unsigned long port = 3478; /* the default STUN port */
+    if (colon) {
+        char *end;
+        port = strtoul(colon + 1, &end, 10);
+        if (end == colon + 1 || *end || port == 0 || port > 65535) {
+            return true;
+        }
+    }
+    if (hl == 0 || strchr(host, '[') || strchr(host, '?')) {
+        return true; /* no IPv6 literal, no parameters */
+    }
+    memcpy(nm->stun_host, host, hl);
+    nm->stun_host[hl] = 0;
+    nm->stun_port = (uint16_t)port;
+    nm->has_stun = true;
+    return true;
+}
+
 typedef struct {
     char key[NBL_NM_KEY_CAP];
     nbl_pb_str_t key_arg;
@@ -144,11 +187,6 @@ static bool cb_allowed_ip(pb_istream_t *s, const pb_field_t *f, void **arg)
 }
 
 /* Skips the rest of a list entry that failed to decode, so that the list can continue. */
-static bool skip_rest(pb_istream_t *s)
-{
-    return pb_read(s, NULL, s->bytes_left);
-}
-
 static bool cb_remote_peer(pb_istream_t *s, const pb_field_t *f, void **arg)
 {
     (void)f;
@@ -426,6 +464,8 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     nbl_pb_str_t sig = {nm->relay_sig, sizeof(nm->relay_sig), false, false};
     nbl_pb_str_t addr = {nm->address, sizeof(nm->address), false, false};
     management_SyncResponse r = management_SyncResponse_init_zero;
+    r.netbirdConfig.stuns.funcs.decode = cb_stun;
+    r.netbirdConfig.stuns.arg = nm;
     r.netbirdConfig.signal.uri.funcs.decode = nbl_pb_decode_str;
     r.netbirdConfig.signal.uri.arg = &uri;
     r.netbirdConfig.relay.urls.funcs.decode = cb_relay_url;

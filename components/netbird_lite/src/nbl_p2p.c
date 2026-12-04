@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "lwip/dns.h"
 #include "lwip/ip.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -18,16 +19,30 @@ static const char *TAG = "nbl_p2p";
 
 #define MAX_PEERS CONFIG_NBL_MAX_PEERS
 #define IDLE_TICK_MS 500 /* keepalives and failure detection while no agent is checking */
+#define DNS_RETRY_MS 30000          /* the STUN server name did not resolve */
+#define DNS_REFRESH_MS (30 * 60000) /* follow a changed address of the STUN server */
+#define STUN_HOST_CAP 128
 
 /* TCP/IP thread only */
 static struct udp_pcb *s_pcb;
 static nbl_ice_t s_ice[MAX_PEERS];
 static bool s_was_connected[MAX_PEERS];
+static nbl_srflx_t s_srflx;
+static char s_stun_host[STUN_HOST_CAP]; /* "" = no STUN server */
+static uint16_t s_stun_port;
+static bool s_dns_busy;
+static uintptr_t s_dns_gen; /* number of the current lookup: older answers are ignored */
+static uint32_t s_dns_last_ms, s_dns_wait_ms;
 static uint8_t s_stun[NBL_STUN_MAX]; /* receive buffer for STUN messages */
 
 /* Read by other tasks */
 static atomic_bool s_ready;
 static _Atomic uint32_t s_tx, s_rx, s_rx_bad;
+
+static uint32_t since_ms(uint32_t now, uint32_t t)
+{
+    return now - t; /* wraps correctly */
+}
 
 static void count(_Atomic uint32_t *c)
 {
@@ -77,6 +92,42 @@ static void after_change(void)
     }
 }
 
+static void stun_found(const ip_addr_t *a)
+{
+    if (a && IP_IS_V4(a)) {
+        nbl_srflx_set_server(&s_srflx, ip4_addr_get_u32(ip_2_ip4(a)), s_stun_port, sys_now());
+        s_dns_wait_ms = DNS_REFRESH_MS;
+    } else {
+        ESP_LOGW(TAG, "STUN server %s not resolved", s_stun_host);
+        s_dns_wait_ms = DNS_RETRY_MS;
+    }
+}
+
+static void dns_cb(const char *name, const ip_addr_t *a, void *arg)
+{
+    (void)name; /* lwIP may spell it differently (case, trailing dot) */
+    if (s_dns_busy && (uintptr_t)arg == s_dns_gen) { /* not a lookup of a former server */
+        s_dns_busy = false;
+        stun_found(a);
+    }
+}
+
+/* The STUN server's name is looked up without blocking: lwIP calls dns_cb() when done. */
+static void stun_resolve(uint32_t now)
+{
+    if (!s_stun_host[0] || s_dns_busy || since_ms(now, s_dns_last_ms) < s_dns_wait_ms) {
+        return;
+    }
+    s_dns_last_ms = now;
+    ip_addr_t a;
+    err_t e = dns_gethostbyname_addrtype(s_stun_host, &a, dns_cb, (void *)++s_dns_gen, LWIP_DNS_ADDRTYPE_IPV4);
+    if (e == ERR_INPROGRESS) {
+        s_dns_busy = true;
+    } else {
+        stun_found(e == ERR_OK ? &a : NULL);
+    }
+}
+
 static void tick_cb(void *arg)
 {
     (void)arg;
@@ -86,6 +137,8 @@ static void tick_cb(void *arg)
         nbl_ice_tick(&s_ice[i], now, udp_out, NULL);
         checking |= s_ice[i].state == NBL_ICE_CHECKING;
     }
+    stun_resolve(now);
+    nbl_srflx_tick(&s_srflx, now, udp_out, NULL);
     after_change();
     sys_timeout(checking ? NBL_ICE_CHECK_MS : IDLE_TICK_MS, tick_cb, NULL);
 }
@@ -110,6 +163,7 @@ static void udp_in(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr
         if (len <= sizeof(s_stun) && pbuf_copy_partial(p, s_stun, len, 0) == len &&
             nbl_stun_parse(s_stun, len, &m) == 0) {
             uint32_t now = sys_now();
+            ours = nbl_srflx_on_stun(&s_srflx, &m, ip, port, now);
             for (int i = 0; i < MAX_PEERS && !ours; i++) {
                 ours = nbl_ice_on_stun(&s_ice[i], s_stun, &m, ip, port, now, udp_out, NULL);
             }
@@ -210,6 +264,10 @@ static void stop_cb(void *a)
         nbl_ice_reset(&s_ice[i]);
         s_was_connected[i] = false;
     }
+    memset(&s_srflx, 0, sizeof(s_srflx));
+    s_stun_host[0] = 0;
+    s_dns_busy = false;
+    s_dns_gen++;
 }
 
 void nbl_p2p_stop(void)
@@ -323,6 +381,53 @@ nbl_ice_state_t nbl_p2p_state(int idx, uint32_t *ip, uint16_t *port, uint16_t co
         memcpy(counts, a.counts, sizeof(a.counts));
     }
     return a.st;
+}
+
+struct stun_arg {
+    const char *host;
+    uint32_t ip;
+    uint16_t port;
+    bool ok;
+};
+
+static void stun_cb(void *a)
+{
+    struct stun_arg *x = a;
+    if (!strcmp(x->host, s_stun_host) && x->port == s_stun_port) {
+        return;
+    }
+    strlcpy(s_stun_host, x->host, sizeof(s_stun_host));
+    s_stun_port = x->port;
+    s_dns_busy = false;
+    s_dns_gen++;
+    s_dns_wait_ms = 0;
+    nbl_srflx_set_server(&s_srflx, 0, 0, sys_now()); /* until the new name resolves */
+    stun_resolve(sys_now());
+}
+
+void nbl_p2p_set_stun(const char *host, uint16_t port)
+{
+    if (nbl_p2p_ready() && strlen(host) < STUN_HOST_CAP) {
+        struct stun_arg a = {host, 0, port, false};
+        tcpip_callback_wait(stun_cb, &a);
+    }
+}
+
+static void srflx_cb(void *a)
+{
+    struct stun_arg *x = a;
+    x->ok = nbl_srflx_get(&s_srflx, sys_now(), &x->ip, &x->port);
+}
+
+bool nbl_p2p_srflx(uint32_t *ip, uint16_t *port)
+{
+    struct stun_arg a = {NULL, 0, 0, false};
+    if (nbl_p2p_ready()) {
+        tcpip_callback_wait(srflx_cb, &a);
+    }
+    *ip = a.ip;
+    *port = a.port;
+    return a.ok;
 }
 
 struct local_arg {

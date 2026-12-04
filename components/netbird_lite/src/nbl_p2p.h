@@ -34,6 +34,12 @@ void nbl_p2p_reset(int idx);
 nbl_ice_state_t nbl_p2p_state(int idx, uint32_t *ip, uint16_t *port, uint16_t counts[4]);
 /** Our own address on the default interface (Wi-Fi or Ethernet), for the host candidate. */
 bool nbl_p2p_local_ip(uint32_t *ip);
+/** The STUN server that tells us our address as seen from the internet (host name or IPv4
+ *  address, resolved in the background). */
+void nbl_p2p_set_stun(const char *host, uint16_t port);
+/** That address (behind NAT: our router's public address and the port it maps our socket to), for
+ *  the server-reflexive candidate. false while unknown. */
+bool nbl_p2p_srflx(uint32_t *ip, uint16_t *port);
 
 struct pbuf;
 /** lwIP context only: sends a WireGuard packet of peer tag (index + 1) over its direct path.

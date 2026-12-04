@@ -31,6 +31,7 @@ extern "C" {
 #define NBL_ICE_PRIO(type_pref) (((uint32_t)(type_pref) << 24) | (65535u << 8) | 255u)
 #define NBL_ICE_PRIO_HOST NBL_ICE_PRIO(126)
 #define NBL_ICE_PRIO_PRFLX NBL_ICE_PRIO(110)
+#define NBL_ICE_PRIO_SRFLX NBL_ICE_PRIO(100)
 
 typedef enum { NBL_CAND_HOST, NBL_CAND_SRFLX, NBL_CAND_PRFLX, NBL_CAND_RELAY } nbl_cand_type_t;
 
@@ -47,6 +48,8 @@ typedef struct {
 int nbl_ice_cand_parse(const char *s, size_t len, nbl_ice_cand_t *c);
 /** Formats a host candidate. Returns the length, or -1 if cap is too small. */
 int nbl_ice_cand_format(char *out, size_t cap, uint32_t ip, uint16_t port);
+/** Formats a server-reflexive candidate ip:port whose base is the host address bip:bport. */
+int nbl_ice_cand_format_srflx(char *out, size_t cap, uint32_t ip, uint16_t port, uint32_t bip, uint16_t bport);
 
 typedef enum {
     NBL_ICE_IDLE,      /* no remote credentials yet */
@@ -108,6 +111,33 @@ bool nbl_ice_path(const nbl_ice_t *a, uint32_t *ip, uint16_t *port);
 /** True if ip:port is a remote candidate whose check succeeded (WireGuard packets from it belong
  *  to this peer, even before the pair is selected). */
 bool nbl_ice_knows(const nbl_ice_t *a, uint32_t ip, uint16_t port);
+
+/* Our server-reflexive address: how a STUN server on the internet sees our socket, i.e. the
+ * address our NAT maps it to. Asked again every NBL_SRFLX_REFRESH_MS, which also keeps the NAT
+ * mapping open while no peer uses it. */
+#define NBL_SRFLX_RETRY_MS 500      /* first retry without an answer, doubling up to the refresh */
+#define NBL_SRFLX_REFRESH_MS 25000
+#define NBL_SRFLX_VALID_MS 60000    /* without a fresh answer for this long the address is dropped */
+
+typedef struct {
+    uint32_t server_ip; /* network byte order; 0: no server */
+    uint16_t server_port;
+    uint8_t txid[NBL_STUN_TXID]; /* of the outstanding request */
+    bool pending;
+    uint32_t last_ms, wait_ms;   /* the next request is due wait_ms after last_ms */
+    bool have;
+    uint32_t ip, ok_ms;
+    uint16_t port;
+} nbl_srflx_t;
+
+/** Sets the STUN server (ip 0: none). A different server forgets the address and asks at once. */
+void nbl_srflx_set_server(nbl_srflx_t *s, uint32_t ip, uint16_t port, uint32_t now_ms);
+/** Sends the requests when due. */
+void nbl_srflx_tick(nbl_srflx_t *s, uint32_t now_ms, nbl_ice_send_fn send, void *ctx);
+/** Handles a parsed STUN message from ip:port if it answers our request. Returns true if it did. */
+bool nbl_srflx_on_stun(nbl_srflx_t *s, const nbl_stun_msg_t *m, uint32_t ip, uint16_t port, uint32_t now_ms);
+/** Our current server-reflexive address, if known. */
+bool nbl_srflx_get(const nbl_srflx_t *s, uint32_t now_ms, uint32_t *ip, uint16_t *port);
 
 #ifdef __cplusplus
 }

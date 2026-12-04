@@ -50,12 +50,14 @@ relay connection drops.
 
 ## What it deliberately does not do
 
-- **Direct connections only without NAT in between.** Peers that reach each other directly, for
-  example in the same LAN, connect over ICE (UDP port 51820, host candidates only); everything
-  else goes through your NetBird relay, which also takes over when a direct path fails. No STUN
-  server queries and no TURN yet, so peers behind different NATs stay on the relay. Relay only
-  sees WireGuard ciphertext. `CONFIG_NBL_P2P=n` turns direct connections off.
-- Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
+- **Direct connections without TURN.** Peers connect over ICE (UDP port 51820) with a host
+  candidate and a server-reflexive one from the STUN server in the network map, so peers in the
+  same LAN and most peers behind ordinary home routers connect directly. Where that fails (for
+  example symmetric NAT on both sides) traffic goes through your NetBird relay, which also takes
+  over when a direct path fails. Relay only sees WireGuard ciphertext. `CONFIG_NBL_P2P=n` turns
+  direct connections off.
+- Only TLS relays (`rels://`), no QUIC relay. Without a direct path, remote peers must use the
+  same relay server.
 - IPv4 only. No DNS, routes or exit nodes, SSH, Rosenpass, lazy connections, posture checks.
 - No port ranges in policies. The device reports NetBird version 0.44.0, and management only
   sends port-range rules to clients from 0.48.0 on, so a policy with a port range (other than a

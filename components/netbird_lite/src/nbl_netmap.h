@@ -67,6 +67,9 @@ typedef struct {
     int relay_urls;         /* relay URLs in the message */
     int relay_urls_too_long;
     bool config_too_long;   /* the signal URI or a relay token part did not fit and was ignored */
+    bool has_stun;          /* stun_host and stun_port are set: the first stun: URI over UDP */
+    char stun_host[NBL_NM_URI_CAP];
+    uint16_t stun_port;
 
     /* NetworkMap: */
     bool has_map;

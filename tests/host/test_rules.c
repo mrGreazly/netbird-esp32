@@ -445,14 +445,21 @@ static void test_peers(void)
 
 static void test_config(void)
 {
-    static buf_t map, msg, nc, sig, relay;
+    static buf_t map, msg, nc, sig, relay, stun;
     char longv[400];
     memset(longv, 'x', sizeof(longv) - 1);
     longv[sizeof(longv) - 1] = 0;
-    /* NetbirdConfig: stuns=1 (unknown here), signal=3 {uri=1 protocol=2}, relay=4 {urls=1 tokenPayload=2
-     * tokenSignature=3}, flow=5 (unknown) */
+    /* NetbirdConfig: stuns=1 {uri=1 protocol=2}, signal=3 {uri=1 protocol=2}, relay=4 {urls=1
+     * tokenPayload=2 tokenSignature=3}, flow=5 (unknown). Only the first stun: URI over UDP counts. */
     nc.n = sig.n = relay.n = 0;
-    w_str(&nc, 1, longv); /* skipped */
+    const char *stuns[] = {longv, "stun:tcp.example.com:3478", "turn:turn.example.com:443", "stun:bad.example.com:99999",
+                           "stun:[2001:db8::1]:3478", "stun:stun.example.com:443", "stun:second.example.com:5555"};
+    for (int i = 0; i < 7; i++) {
+        stun.n = 0;
+        w_str(&stun, 1, stuns[i]);
+        w_int(&stun, 2, i == 1 ? 1 : 0); /* the second one is TCP */
+        w_msg(&nc, 1, &stun);
+    }
     w_str(&sig, 1, "https://signal.example.com:443");
     w_int(&sig, 2, 3);
     w_msg(&nc, 3, &sig);
@@ -479,6 +486,28 @@ static void test_config(void)
     CHECK(g_nm.relay_urls == 4 && g_nm.relay_urls_too_long == 1);
     CHECK(!strcmp(g_nm.relay_payload, "1760000000") && g_nm.relay_sig[0] && !g_nm.config_too_long);
     CHECK(g_nm.has_map && g_nm.n_peers == 1 && g_nm.n_rules == 1);
+    CHECK(g_nm.has_stun && !strcmp(g_nm.stun_host, "stun.example.com") && g_nm.stun_port == 443);
+
+    /* the default STUN port */
+    nc.n = stun.n = 0;
+    w_str(&stun, 1, "stun:stun.example.com");
+    w_msg(&nc, 1, &stun);
+    msg.n = 0;
+    w_msg(&msg, 1, &nc);
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_stun && g_nm.stun_port == 3478 && !g_nm.has_signal);
+
+    /* a broken entry (inner string longer than the entry) is skipped, the next one counts */
+    nc.n = stun.n = 0;
+    const uint8_t broken[] = {0x0a, 0x0a, 'a', 'b'};
+    memcpy(stun.b, broken, sizeof(broken));
+    stun.n = sizeof(broken);
+    w_msg(&nc, 1, &stun);
+    stun.n = 0;
+    w_str(&stun, 1, "stun:ok.example.com:5555");
+    w_msg(&nc, 1, &stun);
+    msg.n = 0;
+    w_msg(&msg, 1, &nc);
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_stun && !strcmp(g_nm.stun_host, "ok.example.com"));
 
     /* over-long signal URI, token and address: ignored, the network map is still usable */
     nc.n = sig.n = relay.n = 0;
@@ -499,7 +528,7 @@ static void test_config(void)
     w_rule(&map, &(fw_t){.peer_ip = "100.64.0.2", .proto = TCP, .port = "22"});
     w_msg(&msg, 5, &map);
     CHECK(decode(&msg, 8) == 0);
-    CHECK(!g_nm.has_signal && !g_nm.has_relay && g_nm.config_too_long);
+    CHECK(!g_nm.has_signal && !g_nm.has_relay && !g_nm.has_stun && g_nm.config_too_long);
     CHECK(g_nm.has_peer_config && g_nm.address[0] == 0);
     CHECK(g_nm.n_peers == 1 && g_nm.n_rules == 1 && g_nm.serial == 10);
 

@@ -82,6 +82,12 @@ clock, so the control task waits for SNTP before it connects.
   as for the relay. The controlling side nominates with `USE-CANDIDATE`.
 - One UDP socket on port 51820 carries STUN checks and WireGuard; the first bytes tell them apart
   (STUN: top two bits zero and the magic cookie at bytes 4-7).
+- Server-reflexive candidate: the same socket sends a Binding request without credentials to the
+  first `stun:` server over UDP in `NetbirdConfig.stuns` (field 1; NetBird Cloud:
+  `stun:stun.netbird.io:443`), every 25 s, which also keeps the NAT mapping open. The answer's
+  XOR-MAPPED-ADDRESS goes out after the host candidate as `typ srflx raddr <host> rport 51820`,
+  unless it equals the host address (no NAT). Peers on other networks reach us there, or from a
+  new port that their checks reveal (peer-reflexive).
 - The Go client answers a selected pair as responder: it removes the WireGuard endpoint and waits
   for our first packet on the new path (or 5 s). netbird-lite makes WireGuard send a keepalive
   right after the pair is selected.
@@ -266,9 +272,9 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 ## Open items
 
 1. More testing on real hardware: ESP32-S3, long-term runs, power saving, roaming.
-2. Remote peers on a different relay server (needs a second relay connection).
-3. Direct paths through NAT: server-reflexive candidates from the STUN servers in the network map.
-4. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
+2. Remote peers on a different relay server without a direct path (needs a second relay
+   connection).
+3. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
    connections on remote peers; see the gate table).
-5. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
-6. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.
+4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
+5. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.

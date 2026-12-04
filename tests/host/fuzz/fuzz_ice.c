@@ -66,6 +66,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     nbl_ice_start(&ag[0], "aaaaaaaaaaaaaaaa", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "bbbb", "BBBBBBBBBBBBBBBBBBBBBB", true, 0);
     nbl_ice_start(&ag[1], "bbbb", "BBBBBBBBBBBBBBBBBBBBBB", "aaaaaaaaaaaaaaaa", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", false, 0);
 
+    static nbl_srflx_t sx; /* our server-reflexive address: the STUN server is addrs[0] */
+    memset(&sx, 0, sizeof(sx));
+    nbl_srflx_set_server(&sx, addrs[0], 51820, 0);
+
     static const uint32_t steps[8] = {0, 1, 49, 50, 250, 4000, 12000, 0x80000000u};
     uint32_t now = 0;
     size_t pos = 0;
@@ -86,10 +90,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
              * the last check of a pair; the payload bytes become attributes */
             nbl_stun_wr_t w;
             bool req = len & 1;
-            const uint8_t *txid = a->npairs ? a->pairs[len % a->npairs].txid : data;
+            const uint8_t *txid = (len & 8) ? sx.txid : a->npairs ? a->pairs[len % a->npairs].txid : data;
             uint8_t zero[12] = {0};
             nbl_stun_begin(&w, buf, sizeof(buf), req ? NBL_STUN_BINDING_REQ : NBL_STUN_BINDING_OK,
-                           size - pos >= 12 && (len & 2) ? data + pos : (a->npairs ? txid : zero));
+                           size - pos >= 12 && (len & 2) ? data + pos : (a->npairs || (len & 8) ? txid : zero));
             if (req) {
                 char user[2 * NBL_ICE_CRED_CAP];
                 size_t ul = strlen(a->lufrag);
@@ -111,7 +115,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         pos += len;
         if (n && nbl_stun_parse(buf, n, &m) == 0) {
-            nbl_ice_on_stun(a, buf, &m, ip, port, now, sink, NULL);
+            if (!nbl_srflx_on_stun(&sx, &m, ip, port, now)) {
+                nbl_ice_on_stun(a, buf, &m, ip, port, now, sink, NULL);
+            }
+        }
+        nbl_srflx_tick(&sx, now, sink, NULL);
+        uint32_t sip;
+        uint16_t sport;
+        if (nbl_srflx_get(&sx, now, &sip, &sport) && (!sip || !sport)) {
+            abort();
         }
         nbl_ice_tick(&ag[0], now, sink, NULL);
         nbl_ice_tick(&ag[1], now, sink, NULL);
