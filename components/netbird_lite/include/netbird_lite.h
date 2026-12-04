@@ -4,15 +4,15 @@
 //   Management (gRPC/HTTP2, NaCl box) -> login/sync -> peers, relay token, firewall rules
 //   Signal     (gRPC/HTTP2, NaCl box) -> offer/answer with remote peers
 //   Relay      (WebSocket over TLS)   -> WireGuard packets, always available
-//   ICE        (UDP port 51820)       -> direct path to peers in the same network; the relay
-//                                        stays the fallback
+//   ICE        (UDP port 51820)       -> direct path to peers in the same network or behind
+//                                        ordinary NAT (STUN); the relay stays the fallback
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
-// Not included: STUN server queries and TURN (direct paths through NAT), SSH, DNS, routes,
-// Rosenpass, lazy connections, IPv6, SSO login (setup keys only).
+// Not included: TURN, SSH, DNS, routes, Rosenpass, lazy connections, IPv6, SSO login (setup keys
+// only).
 //
-// Relay: one relay connection, to the first rels:// URL that management announces. Remote peers
-// must be connected to the same relay instance; there is no second relay connection.
+// Relay: one relay connection, to the first rels:// URL that management announces. The device key
+// starts with 'z', so remote peers on other instances of that relay server come to this one.
 //
 // Version: the device reports NetBird version 0.44.0 with the netbird-lite release as build
 // metadata ("0.44.0+netbird-lite.0.3.0"). Official peers therefore keep a permanent connection
