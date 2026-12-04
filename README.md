@@ -64,8 +64,8 @@ relay connection drops.
   single port) does not reach the device and that traffic stays blocked.
 - Setup-key login only (no SSO / device flow).
 - Inbound filtering only; outbound traffic is not filtered.
-- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4); further peers in the network map are
-  ignored and logged.
+- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 8, up to 32); further peers in the network
+  map are ignored and logged. See [Which peers the device sees](#which-peers-the-device-sees).
 
 ## Measured performance
 
@@ -91,7 +91,8 @@ see [Tuning](#tuning).
 ## Quick start
 
 Requirements: ESP-IDF 5.x (developed with 5.4.1), a NetBird management server (tested:
-self-hosted v0.80.0), a setup key, and a policy that lets your other peers reach the device.
+self-hosted v0.80.0 and NetBird Cloud), a setup key, and a policy that lets your other peers reach
+the device (see [Which peers the device sees](#which-peers-the-device-sees)).
 
 ```bash
 git clone https://github.com/insight-it-gmbh/netbird-esp32.git
@@ -159,7 +160,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | Option | Default | Meaning |
 |---|---|---|
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
-| `NBL_MAX_PEERS` | 4 | remote peers (1-8), about 1.1 KB of RAM each |
+| `NBL_MAX_PEERS` | 8 | remote peers (1-32), about 3 KB of RAM each, see [Which peers the device sees](#which-peers-the-device-sees) |
 | `NBL_MAX_RULES` | 32 | inbound firewall rules |
 | `NBL_ACL_ENFORCE` | y | enforce the NetBird access policies on inbound traffic |
 | `NBL_CT_ENTRIES` | 16 | connection tracking entries (16 bytes each) |
@@ -170,6 +171,65 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 
 `nbl_get_status()` returns the state, the NetBird address, the WireGuard public key, the peer
 count and relay/firewall counters; `nbl_forget()` erases the stored identity.
+
+## Which peers the device sees
+
+The device connects to the peers in its network map: the peers that NetBird's access policies
+link it to. It keeps at most `CONFIG_NBL_MAX_PEERS` of them (default 8). The rest are left out,
+and the log says so:
+
+```text
+W (11076) nbl: 12 peers in the network map, only 8 supported (CONFIG_NBL_MAX_PEERS)
+```
+
+Which peers get a place is not up to you: the first ones in the order the server sends them. So
+decide in NetBird which peers the device sees, and set the limit to match.
+
+### Limit what the device sees
+
+A new NetBird account has a `Default` policy from the group `All` to `All`: every peer sees every
+other peer, the device included. Give the device its own group and allow only what it needs:
+
+1. **Group the device.** In the dashboard under *Setup Keys*, add an auto-assigned group such as
+   `esp32` to the key the device registers with. Auto-assigned groups apply only to peers that
+   register after the change; add an already registered device to the group on its page under
+   *Peers*.
+2. **Allow the peers that need it.** Under *Access Control* → *Policies*, add a policy from the
+   group of those peers (for example `admins`) to `esp32`, with the protocol and ports you need
+   (for example TCP 80). A policy in either direction puts both sides into each other's network
+   map; the device's firewall still lets in only what the policy allows.
+3. **Take the device out of `Default`.** `All` holds every peer and cannot be changed, so replace
+   `All` in the `Default` policy with the groups that need a full mesh, or turn `Default` off.
+   Devices in the same `esp32` group see each other only if a policy links the group to itself.
+4. **Check.** Within seconds the device logs the new map, for example
+   `Network map (serial 340): 2 peer(s), ...`, and `peers` in `curl http://<device-ip>/status`
+   shows the same number.
+
+### Raise the limit
+
+Put the new value into your project's `sdkconfig.defaults`:
+
+```text
+CONFIG_NBL_MAX_PEERS=16
+```
+
+or set *Maximum number of remote peers* under `idf.py menuconfig` -> *netbird-lite*. ESP-IDF reads
+`sdkconfig.defaults` only when it creates `sdkconfig`, so delete `sdkconfig` (in the example:
+`examples/basic/sdkconfig.build-<mode>`) after changing it.
+
+Each peer costs about 3 KB of RAM. Measured on the ESP32-C6 with the example app, all online
+peers connected directly:
+
+| `CONFIG_NBL_MAX_PEERS` | Peers used (online) | Free heap | Lowest free heap since boot |
+|---|---|---|---|
+| 4 | 4 (3) | 197 KB | 146 KB |
+| 16 | 12 (10) | 175 KB | 112 KB |
+
+The 16-peer build also takes 12 KB more static RAM, already left out of the free heap above.
+
+More peers also bring more firewall rules. The device keeps at most `CONFIG_NBL_MAX_RULES` (default
+32) and warns in the log when the policies need more (`Firewall rules truncated`); raise it
+together with the peer limit.
 
 ## Tuning
 

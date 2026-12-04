@@ -1277,9 +1277,9 @@ static void tick(void)
         if (p->up) {
             continue;
         }
-        if (relay && C.sig_state == SIG_UP && (p->offers == 0 || now - p->last_offer_us > OFFER_EVERY_US)) {
-            ESP_LOGI(TAG, "OFFER to %.8s", p->key);
-            sig_send_body(p, signalexchange_Body_Type_OFFER);
+        /* with many peers the signal streams run out at start: the rest go out next tick */
+        if (relay && C.sig_state == SIG_UP && (p->offers == 0 || now - p->last_offer_us > OFFER_EVERY_US) &&
+            sig_send_body(p, signalexchange_Body_Type_OFFER)) {
             p->last_offer_us = now;
             p->offers++;
         }

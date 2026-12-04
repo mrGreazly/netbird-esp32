@@ -19,12 +19,15 @@ menu "netbird-lite"
 
     config NBL_MAX_PEERS
         int "Maximum number of remote peers"
-        default 4
-        range 1 8
+        default 8
+        range 1 32
         help
-            Each peer costs about 1.1 KB of RAM (WireGuard state and peer table entry,
-            including the precomputed NaCl box key). Additional peers in the network map
-            are ignored and reported in the log.
+            How many peers of the network map the device connects to. If the map has more,
+            the first ones in the server's order are used and the log warns. Choose which
+            peers the device sees with NetBird groups and policies (README, "Which peers the
+            device sees"). Each peer costs about 3 KB of RAM (ESP32-C6: 16 instead of 4 took
+            12 KB of static RAM and 22 KB of heap). With more peers, also check that
+            NBL_MAX_RULES holds their firewall rules (the log warns when it does not).
 
     config NBL_P2P
         bool "Direct connections to peers (ICE)"

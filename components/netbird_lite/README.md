@@ -39,11 +39,14 @@ On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download 
 
 ## Limits
 
-- All traffic goes through your NetBird relay: no direct peer-to-peer connections (no ICE, STUN
-  or TURN), TLS relays only, and remote peers must use the same relay server.
+- Direct connections over ICE (UDP port 51820, host and STUN candidates), no TURN: where no
+  direct path is found, traffic goes through your NetBird relay. TLS relays only; without a
+  direct path, remote peers must use the same relay server.
 - IPv4 only. No DNS, routes, exit nodes, SSH or lazy connections. Setup-key login only.
 - Inbound filtering only. Policies with port ranges do not reach the device.
-- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4, up to 8).
+- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 8, up to 32, about 3 KB of RAM each);
+  further peers in the network map are ignored and logged. Use NetBird groups and policies to
+  choose which peers the device sees: see "Which peers the device sees" in the repository README.
 
 Tested against a self-hosted NetBird v0.80.0 on ESP32-C6 hardware and on ESP32 under QEMU.
 
