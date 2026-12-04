@@ -1,7 +1,8 @@
 # Body is encoded by us and decoded from remote peers. Its strings are callbacks, so a long value from
 # a remote peer (ICE credentials, a development version string, a long relay URL) never makes nanopb
-# reject the whole message: payload is skipped when decoding, netBirdVersion is only logged and
-# relayServerAddress is checked against our buffer (src/nbl_ctrl.c).
+# reject the whole message: payload (ICE credentials or a candidate), relayServerAddress and sessionId
+# are checked against our buffers and netBirdVersion is only logged (src/nbl_ctrl.c).
 signalexchange.Body.payload             type:FT_CALLBACK
 signalexchange.Body.netBirdVersion      type:FT_CALLBACK
 signalexchange.Body.relayServerAddress  type:FT_CALLBACK
+signalexchange.Body.sessionId           type:FT_CALLBACK

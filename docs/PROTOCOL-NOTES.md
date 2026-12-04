@@ -68,13 +68,33 @@ clock, so the control task waits for SNTP before it connects.
   without a TCP reset is only noticed after many minutes.
 - On a graceful stop or reconfiguration the client sends the close message `[1][4]`.
 
-### 5. WireGuard
+### 5. Direct paths (ICE)
+
+- Offers and answers carry `payload = "ufrag:pwd"` (16 and 32 letters, constant per peer entry,
+  like the Go client) and a 5-byte `sessionId` (field 10). A new session ID asks the remote peer
+  to recreate its ICE agent; the Go client skips offers whose session ID matches its current
+  agent.
+- Candidates travel as `Body{type = CANDIDATE, payload = <candidate line>}`, the format of pion's
+  `Candidate.Marshal()` (`foundation component udp priority address port typ host ...`). The Go
+  client drops candidates that arrive before its agent exists, so ours are sent after our offer or
+  answer.
+- Roles: the side with the greater Base64 key controls (`isController`), the same comparison
+  as for the relay. The controlling side nominates with `USE-CANDIDATE`.
+- One UDP socket on port 51820 carries STUN checks and WireGuard; the first bytes tell them apart
+  (STUN: top two bits zero and the magic cookie at bytes 4-7).
+- The Go client answers a selected pair as responder: it removes the WireGuard endpoint and waits
+  for our first packet on the new path (or 5 s). netbird-lite makes WireGuard send a keepalive
+  right after the pair is selected.
+- The Go client retries ICE only three times, then hourly. netbird-lite asks again itself (an
+  offer with a new session ID) 10 s after a failure, backing off to 5 minutes.
+
+### 6. WireGuard
 
 One wireguard-lwip peer per remote peer. Each peer gets a tag (table index + 1) in place
 of its UDP port; outgoing and incoming packets are routed by this tag to and from the
-relay instead of through sockets.
+peer's direct path if ICE selected one, otherwise the relay.
 
-### 6. Reported version and the server's feature gates
+### 7. Reported version and the server's feature gates
 
 The management server and the official clients switch features on the peer's reported
 NetBird version (hashicorp/go-version). netbird-lite reports
@@ -97,6 +117,14 @@ whatever the numbers. Strings starting with `development`, `dev-` or `ci-` pass 
 All of these actually happened.
 
 ### Signal
+
+- **NetBird's pion/ice fork puts an attribute after FINGERPRINT.** Every check and answer carries
+  a candidate pair ID (attribute 0x8100) behind FINGERPRINT, and the header length includes it.
+  A strict RFC 5389 parser drops all of them: the agent then sees no answers at all. The
+  fingerprint CRC is computed with the header length counting only up to FINGERPRINT.
+- **Windows Firewall does not cut an existing UDP flow.** A block rule added while a direct path
+  is up has no effect until the flow ends; to test the fallback, block both directions and
+  restart NetBird on the Windows peer.
 
 - **Do not send on `ConnectStream`.** Messages written to it disappear silently: the
   stream stays open and no error is reported.
@@ -239,7 +267,8 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 
 1. More testing on real hardware: ESP32-S3, long-term runs, power saving, roaming.
 2. Remote peers on a different relay server (needs a second relay connection).
-3. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
+3. Direct paths through NAT: server-reflexive candidates from the STUN servers in the network map.
+4. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
    connections on remote peers; see the gate table).
-4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
-5. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.
+5. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
+6. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.

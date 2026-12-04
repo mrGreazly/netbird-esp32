@@ -19,4 +19,5 @@ message Body {
   uint32 wgListenPort = 3;
   string netBirdVersion = 4;
   optional string relayServerAddress = 8;
+  optional bytes sessionId = 10;
 }

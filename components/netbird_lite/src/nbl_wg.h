@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// WireGuard as an lwIP network interface (wireguard-lwip), using the NetBird relay instead of UDP
-// as transport.
+// WireGuard as an lwIP network interface (wireguard-lwip). Transport: the direct path of a peer
+// (nbl_p2p) if it has one, otherwise the NetBird relay.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -33,6 +33,16 @@ bool nbl_wg_peer_up(int slot);
 /** Thread-safe and non-blocking: copies the packet and queues it for the TCP/IP thread. Packets
  *  longer than MTU + 48 bytes, or beyond 16 KB queued, are dropped and counted as rx_bad. */
 void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len);
+
+/** lwIP context only: a WireGuard packet of peer tag that arrived on a direct path. Takes
+ *  ownership of p. */
+struct pbuf;
+void nbl_wg_input(int tag, struct pbuf *p);
+/** lwIP context only: the next WireGuard timer run (within 400 ms) sends a keepalive to peer tag,
+ *  so that the remote side learns a new path right away. */
+void nbl_wg_nudge(int tag);
+/** The WireGuard netif (struct netif *), or NULL before nbl_wg_set_ip() succeeded. */
+void *nbl_wg_netif(void);
 
 #include "nbl_acl.h"
 

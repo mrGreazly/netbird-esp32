@@ -20,7 +20,9 @@
 #include "netbird_lite.h"
 #include "nbl_crypto.h"
 #include "nbl_h2.h"
+#include "nbl_ice.h"
 #include "nbl_netmap.h"
+#include "nbl_p2p.h"
 #include "nbl_relay.h"
 #include "nbl_wg.h"
 #include "nbl_wire.h"
@@ -79,6 +81,11 @@ static const char *TAG = "nbl";
 #define RELAY_ADDR_CAP NBL_NM_RELAY_URL_CAP  /* relay URLs incl. NUL, as nbl_relay stores them */
 #define HOST_CAP 96
 
+#define ICE_SID_LEN 5          /* session ID in offers/answers (upstream sessionIDSize) */
+#define ICE_RETRY_MIN_S 10     /* no direct path: ask the remote for a new attempt after 10..300 s */
+#define ICE_RETRY_MAX_S 300
+#define SIG_PAYLOAD_CAP 256    /* received payload: ICE credentials or a candidate line */
+
 #define GRPC_PERMISSION_DENIED 7
 #define GRPC_NOT_FOUND 5
 
@@ -97,6 +104,17 @@ typedef struct {
     bool up;
     int64_t last_offer_us;
     int offers;
+    /* Direct path (ICE). Our credentials live as long as the entry, like the Go client's; a new
+     * session ID asks the remote peer for a fresh attempt. */
+    char ice_ufrag[NBL_ICE_UFRAG_LEN + 1], ice_pwd[NBL_ICE_PWD_LEN + 1];
+    uint8_t ice_sid[ICE_SID_LEN];
+    char r_ufrag[NBL_ICE_CRED_CAP], r_pwd[NBL_ICE_CRED_CAP]; /* from the remote's last offer/answer */
+    uint8_t r_sid[ICE_SID_LEN];
+    bool r_has_sid;
+    bool send_cand;      /* our candidate goes out from the session loop, after the answer */
+    nbl_ice_state_t ice_state; /* as tick() saw it last */
+    int64_t ice_retry_us;
+    int ice_backoff_s;
 } peer_t;
 
 /* Signal connection, driven by sig_service() from the session loop. Callbacks only record
@@ -426,6 +444,28 @@ static bool cb_enc_str(pb_ostream_t *s, const pb_field_t *f, void *const *arg)
     return pb_encode_tag_for_field(s, f) && pb_encode_string(s, (const pb_byte_t *)str, strlen(str));
 }
 
+static bool cb_enc_sid(pb_ostream_t *s, const pb_field_t *f, void *const *arg)
+{
+    return pb_encode_tag_for_field(s, f) && pb_encode_string(s, (const pb_byte_t *)*arg, ICE_SID_LEN);
+}
+
+/* sessionId: kept only if it has the upstream length */
+typedef struct {
+    uint8_t b[ICE_SID_LEN];
+    bool ok;
+} sid_arg_t;
+
+static bool cb_dec_sid(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    sid_arg_t *a = *arg;
+    if (s->bytes_left != ICE_SID_LEN) {
+        return pb_read(s, NULL, s->bytes_left);
+    }
+    a->ok = true;
+    return pb_read(s, a->b, ICE_SID_LEN);
+}
+
 static void sig_send_on_close(void *ctx, int st, const char *gm, uint32_t err)
 {
     (void)ctx;
@@ -434,39 +474,19 @@ static void sig_send_on_close(void *ctx, int st, const char *gm, uint32_t err)
     }
 }
 
-/* OFFER/ANSWER without ICE: the remote peer opens its relay path to our relay instance.
- * Not sent: Rosenpass config (Rosenpass is not supported), session ID, relay IP. */
-static void sig_send_body(peer_t *p, signalexchange_Body_Type type)
+/* Seals a Body for the peer and sends it with a unary Send call. False only when no stream is
+ * free right now (worth retrying later). */
+static bool sig_send(peer_t *p, const signalexchange_Body *b, const char *what)
 {
-    if (C.sig_state != SIG_UP || !C.sig) {
-        return;
-    }
-    char inst[RELAY_ADDR_CAP + 1];
-    nbl_relay_get_instance(inst, sizeof(inst));
-    if (strlen(inst) >= RELAY_ADDR_CAP) {
-        ESP_LOGE(TAG, "Relay instance URL too long, not announced"); /* never sent truncated */
-        return;
-    }
-    signalexchange_Body b = signalexchange_Body_init_zero;
-    b.type = type;
-    b.payload.funcs.encode = cb_enc_str;
-    b.payload.arg = ":"; /* empty ICE credentials "ufrag:pwd": upstream peers then skip ICE */
-    b.wgListenPort = 51820;
-    b.netBirdVersion.funcs.encode = cb_enc_str;
-    b.netBirdVersion.arg = NBL_VERSION;
-    if (inst[0]) {
-        b.relayServerAddress.funcs.encode = cb_enc_str;
-        b.relayServerAddress.arg = inst;
-    }
-    uint8_t pb[320];
+    uint8_t pb[384];
     pb_ostream_t os = pb_ostream_from_buffer(pb, sizeof(pb));
-    if (!pb_encode(&os, signalexchange_Body_fields, &b)) {
-        return;
+    if (!pb_encode(&os, signalexchange_Body_fields, b)) {
+        return true;
     }
     uint8_t sealed[sizeof(pb) + 40];
     int sl = nbl_box_seal(sealed, p->shared, pb, os.bytes_written);
     if (sl < 0) {
-        return;
+        return true;
     }
     uint8_t env[sizeof(sealed) + 2 * (NBL_KEY_B64 + 2) + 3];
     size_t o = nbl_put_bytes(env, 0, 2, C.pub_b64, strlen(C.pub_b64));
@@ -474,13 +494,110 @@ static void sig_send_body(peer_t *p, signalexchange_Body_Type type)
     o = nbl_put_bytes(env, o, 4, sealed, (size_t)sl);
     nbl_stream_cb_t cb = {.on_close = sig_send_on_close};
     nbl_stream_t *st = nbl_h2_call(C.sig, PATH_SIGNAL_SEND, NULL, NULL, &cb, NULL);
-    int rc = -1;
-    if (st) {
-        nbl_h2_set_deadline(st, 10000); /* a lost answer must not hold a stream slot */
-        rc = nbl_h2_send(st, env, o, true);
+    if (!st) {
+        return false;
     }
-    ESP_LOGI(TAG, "Signal -> %.8s: %s (%u B, rc %d)", p->key, type == signalexchange_Body_Type_OFFER ? "OFFER" : "ANSWER",
-             (unsigned)o, rc);
+    nbl_h2_set_deadline(st, 10000); /* a lost answer must not hold a stream slot */
+    int rc = nbl_h2_send(st, env, o, true);
+    ESP_LOGI(TAG, "Signal -> %.8s: %s (%u B, rc %d)", p->key, what, (unsigned)o, rc);
+    return true;
+}
+
+/* OFFER/ANSWER: our relay instance (the remote peer opens its relay path to it) and, if direct
+ * paths are available, our ICE credentials and session ID; otherwise empty credentials ":", which
+ * makes upstream peers skip ICE. Not sent: Rosenpass config (not supported), relay IP. */
+static bool sig_send_body(peer_t *p, signalexchange_Body_Type type)
+{
+    if (C.sig_state != SIG_UP || !C.sig) {
+        return true;
+    }
+    char inst[RELAY_ADDR_CAP + 1];
+    nbl_relay_get_instance(inst, sizeof(inst));
+    if (strlen(inst) >= RELAY_ADDR_CAP) {
+        ESP_LOGE(TAG, "Relay instance URL too long, not announced"); /* never sent truncated */
+        return true;
+    }
+    signalexchange_Body b = signalexchange_Body_init_zero;
+    b.type = type;
+    char cred[NBL_ICE_UFRAG_LEN + NBL_ICE_PWD_LEN + 2] = ":";
+    if (nbl_p2p_ready()) {
+        snprintf(cred, sizeof(cred), "%s:%s", p->ice_ufrag, p->ice_pwd);
+        b.sessionId.funcs.encode = cb_enc_sid;
+        b.sessionId.arg = p->ice_sid;
+    }
+    b.payload.funcs.encode = cb_enc_str;
+    b.payload.arg = cred;
+    b.wgListenPort = NBL_P2P_PORT;
+    b.netBirdVersion.funcs.encode = cb_enc_str;
+    b.netBirdVersion.arg = NBL_VERSION;
+    if (inst[0]) {
+        b.relayServerAddress.funcs.encode = cb_enc_str;
+        b.relayServerAddress.arg = inst;
+    }
+    return sig_send(p, &b, type == signalexchange_Body_Type_OFFER ? "OFFER" : "ANSWER");
+}
+
+/* Our host candidate: our address on the local network and the shared UDP port */
+static bool sig_send_cand(peer_t *p)
+{
+    uint32_t ip;
+    char line[NBL_ICE_CAND_LINE_CAP];
+    if (C.sig_state != SIG_UP || !C.sig || !nbl_p2p_local_ip(&ip) ||
+        nbl_ice_cand_format(line, sizeof(line), ip, NBL_P2P_PORT) < 0) {
+        return true;
+    }
+    signalexchange_Body b = signalexchange_Body_init_zero;
+    b.type = signalexchange_Body_Type_CANDIDATE;
+    b.payload.funcs.encode = cb_enc_str;
+    b.payload.arg = line;
+    return sig_send(p, &b, "CANDIDATE");
+}
+
+/* ICE credentials "ufrag:pwd" in an offer or answer. A new remote session (other credentials or
+ * session ID) or an agent that is not running starts our agent: as the Go client does, the side
+ * with the greater key controls. A remote that restarted (new ufrag) loses its old candidates. */
+static void ice_on_offer_answer(peer_t *p, const char *payload, const sid_arg_t *sid)
+{
+    const char *colon = strchr(payload, ':');
+    if (!nbl_p2p_ready() || !colon || colon == payload || !colon[1]) {
+        return; /* no ICE on the remote side ("" or ":"), or none here */
+    }
+    size_t ul = (size_t)(colon - payload), pl = strlen(colon + 1);
+    if (ul >= NBL_ICE_CRED_CAP || pl >= NBL_ICE_CRED_CAP) {
+        ESP_LOGW(TAG, "Peer %.8s: ICE credentials too long, relay only", p->key);
+        return;
+    }
+    char uf[NBL_ICE_CRED_CAP], pw[NBL_ICE_CRED_CAP];
+    memcpy(uf, payload, ul);
+    uf[ul] = 0;
+    memcpy(pw, colon + 1, pl + 1);
+    bool new_ufrag = strcmp(uf, p->r_ufrag) != 0;
+    bool new_session = new_ufrag || strcmp(pw, p->r_pwd) != 0 || sid->ok != p->r_has_sid ||
+                       (sid->ok && memcmp(sid->b, p->r_sid, ICE_SID_LEN) != 0);
+    if (new_ufrag && p->r_ufrag[0]) {
+        nbl_p2p_reset((int)(p - C.peers)); /* its candidates belong to the old remote agent */
+    }
+    memcpy(p->r_ufrag, uf, ul + 1);
+    memcpy(p->r_pwd, pw, pl + 1);
+    p->r_has_sid = sid->ok;
+    memcpy(p->r_sid, sid->b, ICE_SID_LEN);
+    nbl_ice_state_t st = nbl_p2p_state((int)(p - C.peers), NULL, NULL, NULL);
+    if (new_session || st == NBL_ICE_IDLE || st == NBL_ICE_FAILED) {
+        bool controlling = strcmp(C.pub_b64, p->key) > 0;
+        nbl_p2p_start((int)(p - C.peers), p->ice_ufrag, p->ice_pwd, uf, pw, controlling);
+        p->send_cand = true;
+    }
+}
+
+static void ice_on_candidate(peer_t *p, const char *line)
+{
+    nbl_ice_cand_t c;
+    if (nbl_ice_cand_parse(line, strlen(line), &c) != 0) {
+        ESP_LOGD(TAG, "Peer %.8s: candidate not usable: %.60s", p->key, line);
+        return;
+    }
+    bool added = nbl_p2p_add_cand((int)(p - C.peers), &c);
+    ESP_LOGI(TAG, "Peer %.8s: candidate %.60s%s", p->key, line, added ? "" : " (skipped)");
 }
 
 static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
@@ -503,14 +620,20 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
      * message and freed right after the callback (nbl_grpc_rx_feed). */
     uint8_t *box = (uint8_t *)msg + (body - msg);
     int n = nbl_box_open_inplace(box, bl, p->shared);
-    char ver[32], relay[RELAY_ADDR_CAP];
+    char ver[32], relay[RELAY_ADDR_CAP], payload[SIG_PAYLOAD_CAP];
     nbl_pb_str_t va = {ver, sizeof(ver), false, false}, ra = {relay, sizeof(relay), false, false};
-    ver[0] = relay[0] = 0;
+    nbl_pb_str_t pa = {payload, sizeof(payload), false, false};
+    sid_arg_t sid = {{0}, false};
+    ver[0] = relay[0] = payload[0] = 0;
     signalexchange_Body b = signalexchange_Body_init_zero;
     b.netBirdVersion.funcs.decode = nbl_pb_decode_str;
     b.netBirdVersion.arg = &va;
     b.relayServerAddress.funcs.decode = nbl_pb_decode_str;
     b.relayServerAddress.arg = &ra;
+    b.payload.funcs.decode = nbl_pb_decode_str; /* too long: "" (no ICE, candidate ignored) */
+    b.payload.arg = &pa;
+    b.sessionId.funcs.decode = cb_dec_sid;
+    b.sessionId.arg = &sid;
     bool ok = false;
     if (n >= 0) {
         pb_istream_t is = pb_istream_from_buffer(box + 40, (size_t)n);
@@ -525,6 +648,10 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
     case signalexchange_Body_Type_ANSWER:
         ESP_LOGI(TAG, "%s from %.8s (version %s, relay %s)", b.type == signalexchange_Body_Type_OFFER ? "OFFER" : "ANSWER",
                  key, va.bad ? "?" : ver, relay[0] ? relay : "-");
+        ice_on_offer_answer(p, payload, &sid);
+        if (b.type == signalexchange_Body_Type_OFFER) {
+            p->need_answer = true; /* sent from the session loop, with our relay address */
+        }
         if (ra.bad) {
             ESP_LOGW(TAG, "Peer %.8s announced a relay URL longer than %d characters, no path to it", key,
                      RELAY_ADDR_CAP - 1);
@@ -536,9 +663,9 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         }
         memcpy(p->remote_relay, relay, sizeof(p->remote_relay));
         p->remote_known = true;
-        if (b.type == signalexchange_Body_Type_OFFER) {
-            p->need_answer = true; /* sent from the session loop, with our relay address */
-        }
+        break;
+    case signalexchange_Body_Type_CANDIDATE:
+        ice_on_candidate(p, payload);
         break;
     default:
         break;
@@ -747,7 +874,10 @@ static void sig_want(const char *uri, int32_t proto)
     C.sig_backoff_s = SIG_RETRY_MIN_S;
 }
 
-/* Answers to offers, once our relay is up (the answer carries our relay address). */
+/* Answers to offers, once our relay is up (the answer carries our relay address), then our
+ * candidates: the remote peer only accepts candidates once our credentials have reached it.
+ * Answers go first, as the relay depends on them; what finds no free stream waits for the next
+ * round. */
 static void sig_flush_answers(void)
 {
     if (C.sig_state != SIG_UP || !nbl_relay_up()) {
@@ -755,9 +885,14 @@ static void sig_flush_answers(void)
     }
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
-        if (p->used && p->need_answer) {
+        if (p->used && p->need_answer && sig_send_body(p, signalexchange_Body_Type_ANSWER)) {
             p->need_answer = false;
-            sig_send_body(p, signalexchange_Body_Type_ANSWER);
+        }
+    }
+    for (int i = 0; i < MAX_PEERS; i++) {
+        peer_t *p = &C.peers[i];
+        if (p->used && p->send_cand && !p->need_answer && sig_send_cand(p)) {
+            p->send_cand = false;
         }
     }
 }
@@ -786,6 +921,7 @@ static void relay_rx(const uint8_t src_id[NBL_RELAY_ID_LEN], const uint8_t *wg, 
 static void peer_remove(peer_t *p)
 {
     ESP_LOGI(TAG, "Peer %.8s removed", p->key);
+    nbl_p2p_reset((int)(p - C.peers));
     if (nbl_wg_remove_peer(p->wg_slot) != ESP_OK) {
         ESP_LOGW(TAG, "WireGuard slot of peer %.8s not freed", p->key); /* inert: its tag is unused now */
     }
@@ -815,6 +951,9 @@ static void peer_add(const nbl_nm_peer_t *np)
     memcpy(p->pub, pub, 32);
     p->ip4 = np->ip4;
     p->wg_slot = -1;
+    nbl_ice_gen_creds(p->ice_ufrag, p->ice_pwd);
+    nbl_random(p->ice_sid, ICE_SID_LEN);
+    p->ice_backoff_s = ICE_RETRY_MIN_S;
     nbl_relay_id(p->key, p->relay_id);
     if (nbl_box_precompute(p->shared, p->pub, C.priv) < 0) {
         return;
@@ -1061,6 +1200,38 @@ static int mgmt_start_sync(void)
 
 /* ============================== Periodic tick ============================== */
 
+/* Direct path: logs state changes, and once the agent has given up, asks the remote peer for a new
+ * attempt later (an OFFER with a new session ID): the Go client itself retries only three times,
+ * then hourly. Returns true if the peer has a direct path. */
+static bool ice_tick(peer_t *p, int64_t now, bool relay)
+{
+    uint32_t ip = 0;
+    uint16_t port = 0, n[4];
+    nbl_ice_state_t st = nbl_p2p_state((int)(p - C.peers), &ip, &port, n);
+    if (st != p->ice_state) {
+        if (st == NBL_ICE_CONNECTED) {
+            char a[16];
+            inet_ntop(AF_INET, &ip, a, sizeof(a));
+            ESP_LOGI(TAG, "Peer %.8s: direct path to %s:%u", p->key, a, (unsigned)port);
+            p->ice_backoff_s = ICE_RETRY_MIN_S;
+        } else if (st == NBL_ICE_FAILED) {
+            ESP_LOGW(TAG, "Peer %.8s: %s, using the relay (checks %u, answers %u, requests %u, rejected %u)",
+                     p->key, p->ice_state == NBL_ICE_CONNECTED ? "direct path lost" : "no direct path found",
+                     n[0], n[1], n[2], n[3]);
+            nbl_random(p->ice_sid, ICE_SID_LEN);
+            p->ice_retry_us = now + (int64_t)jitter_ms(p->ice_backoff_s) * 1000;
+            p->ice_backoff_s = backoff_next(p->ice_backoff_s, ICE_RETRY_MAX_S);
+        }
+        p->ice_state = st;
+    }
+    if (st == NBL_ICE_FAILED && p->r_ufrag[0] && relay && C.sig_state == SIG_UP && now >= p->ice_retry_us) {
+        ESP_LOGI(TAG, "Peer %.8s: trying a direct path again", p->key);
+        sig_send_body(p, signalexchange_Body_Type_OFFER);
+        p->ice_retry_us = now + (int64_t)jitter_ms(p->ice_backoff_s) * 1000; /* if no answer comes */
+    }
+    return st == NBL_ICE_CONNECTED;
+}
+
 static void tick(void)
 {
     int64_t now = esp_timer_get_time();
@@ -1074,7 +1245,7 @@ static void tick(void)
     if (relay) {
         nbl_relay_get_instance(inst, sizeof(inst));
     }
-    int up = 0;
+    int up = 0, direct = 0;
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
         if (!p->used) {
@@ -1082,6 +1253,7 @@ static void tick(void)
         }
         p->up = nbl_wg_peer_up(p->wg_slot);
         up += p->up;
+        direct += ice_tick(p, now, relay);
         if (p->up) {
             continue;
         }
@@ -1099,6 +1271,7 @@ static void tick(void)
         }
     }
     C.st.peers_up = up;
+    C.st.peers_p2p = direct;
     C.st.relay_up = relay;
     if (C.acl_pending && nbl_acl_set(C.acl_pending, (size_t)C.acl_pending_n) == ESP_OK) {
         C.st.acl_rules = C.acl_pending_n;
@@ -1116,6 +1289,10 @@ static void tick(void)
     nbl_wg_stats(&ws);
     C.st.acl_pass = ws.acl_pass;
     C.st.acl_drop = ws.acl_drop;
+    nbl_p2p_stats_t ps;
+    nbl_p2p_stats(&ps);
+    C.st.p2p_rx = ps.rx;
+    C.st.p2p_tx = ps.tx;
     st_publish();
 }
 
@@ -1151,6 +1328,7 @@ static void session_end(void)
     for (int i = 0; i < MAX_PEERS; i++) {
         C.peers[i].offers = 0;
         C.peers[i].need_answer = false;
+        C.peers[i].send_cand = false;
     }
 }
 
@@ -1230,6 +1408,9 @@ static void ctrl_task(void *arg)
         }
         C.sig_inflight = false;
     }
+#if CONFIG_NBL_P2P
+    nbl_p2p_stop(); /* the relay is stopped already: no traffic of any kind after NBL_IDLE */
+#endif
     set_state(NBL_IDLE);
     C.task = NULL;
     vTaskDelete(NULL);
@@ -1299,6 +1480,9 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
         vQueueDelete(C.sig_q);
         return ESP_FAIL;
     }
+#if CONFIG_NBL_P2P
+    nbl_p2p_init(); /* without the socket: relay only */
+#endif
 #if CONFIG_NBL_ACL_ENFORCE
     nbl_acl_enforce(true);
 #else

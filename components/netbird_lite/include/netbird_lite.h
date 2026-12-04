@@ -3,11 +3,13 @@
 //
 //   Management (gRPC/HTTP2, NaCl box) -> login/sync -> peers, relay token, firewall rules
 //   Signal     (gRPC/HTTP2, NaCl box) -> offer/answer with remote peers
-//   Relay      (WebSocket over TLS)   -> WireGuard packets, no direct UDP path needed
+//   Relay      (WebSocket over TLS)   -> WireGuard packets, always available
+//   ICE        (UDP port 51820)       -> direct path to peers in the same network; the relay
+//                                        stays the fallback
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
-// Not included: ICE/STUN/TURN (all traffic goes through the relay), SSH, DNS, routes, Rosenpass,
-// lazy connections, IPv6, SSO login (setup keys only).
+// Not included: STUN server queries and TURN (direct paths through NAT), SSH, DNS, routes,
+// Rosenpass, lazy connections, IPv6, SSO login (setup keys only).
 //
 // Relay: one relay connection, to the first rels:// URL that management announces. Remote peers
 // must be connected to the same relay instance; there is no second relay connection.
@@ -68,9 +70,11 @@ typedef struct {
     bool signal_up, relay_up;
     int peers;             /* remote peers in the network map (at most CONFIG_NBL_MAX_PEERS) */
     int peers_up;          /* of those, peers with a valid WireGuard keypair */
+    int peers_p2p;         /* of those, peers reached over a direct path instead of the relay */
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */
+    uint32_t p2p_rx, p2p_tx;     /* WireGuard packets over direct paths */
 } nbl_status_t;
 
 /** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a

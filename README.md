@@ -50,9 +50,11 @@ relay connection drops.
 
 ## What it deliberately does not do
 
-- **No direct (peer-to-peer) connections.** No ICE, STUN or TURN: all traffic goes through your
-  NetBird relay, like the official client with *Force relay connection*. Relay only sees WireGuard
-  ciphertext.
+- **Direct connections only without NAT in between.** Peers that reach each other directly, for
+  example in the same LAN, connect over ICE (UDP port 51820, host candidates only); everything
+  else goes through your NetBird relay, which also takes over when a direct path fails. No STUN
+  server queries and no TURN yet, so peers behind different NATs stay on the relay. Relay only
+  sees WireGuard ciphertext. `CONFIG_NBL_P2P=n` turns direct connections off.
 - Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
 - IPv4 only. No DNS, routes or exit nodes, SSH, Rosenpass, lazy connections, posture checks.
 - No port ranges in policies. The device reports NetBird version 0.44.0, and management only

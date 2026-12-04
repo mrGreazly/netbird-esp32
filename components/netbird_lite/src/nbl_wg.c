@@ -15,6 +15,7 @@
 #include "lwip/tcpip.h"
 #include "nbl_acl.h"
 #include "nbl_crypto.h"
+#include "nbl_p2p.h"
 #include "wireguard-platform.h"
 #include "wireguard.h"
 #include "wireguardif.h"
@@ -95,6 +96,9 @@ err_t nbl_wg_transport_send(u16_t tag, struct pbuf *q)
 {
     if (!s_tx || tag == 0) {
         return ERR_RTE;
+    }
+    if (nbl_p2p_tx(tag, q)) {
+        return ERR_OK; /* direct path */
     }
     size_t len = q->tot_len;
     uint8_t *buf = malloc(len);
@@ -401,6 +405,37 @@ void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len)
     }
     atomic_fetch_sub(&s_rx_queued, sz);
     count(&s_rx_bad);
+}
+
+void nbl_wg_input(int tag, struct pbuf *p)
+{
+    if (!s_netif_ready || !s_netif.state || p->tot_len == 0 || p->tot_len > atomic_load(&s_rx_max)) {
+        count(&s_rx_bad);
+        pbuf_free(p);
+        return;
+    }
+    ip_addr_t from;
+    IP_ADDR4(&from, 127, 0, 0, 1);
+    wireguardif_network_rx(s_netif.state, NULL, p, &from, (u16_t)tag);
+}
+
+void nbl_wg_nudge(int tag)
+{
+    if (!s_netif_ready || !s_netif.state) {
+        return;
+    }
+    struct wireguard_device *dev = s_netif.state;
+    for (int i = 0; i < WIREGUARD_MAX_PEERS; i++) {
+        struct wireguard_peer *p = &dev->peers[i];
+        if (p->valid && p->port == tag && p->keepalive_interval) {
+            p->last_tx = wireguard_sys_now() - p->keepalive_interval * 1000u; /* keepalive is due */
+        }
+    }
+}
+
+void *nbl_wg_netif(void)
+{
+    return s_netif_ready ? &s_netif : NULL;
 }
 
 void nbl_wg_stats(nbl_wg_stats_t *s)

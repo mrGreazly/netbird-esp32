@@ -10,11 +10,12 @@ To reproduce the vendored copy, run "patch -p1 < NBL-PATCH.diff" in a copy of up
   - WIREGUARD_MAX_PEERS / WIREGUARD_MAX_SRC_IPS can be overridden at build time
   - the timer never takes the netif link down: lwIP routes around link-down netifs, so VPN
     traffic would leave unencrypted via the default route while no peer has a session
+  - a peer's endpoint (its netbird-lite tag) is never re-pointed by incoming packets
 
 diff -u a/wireguardif.c b/wireguardif.c
 --- a/wireguardif.c
 +++ b/wireguardif.c
-@@ -45,6 +45,9 @@
+@@ -45,14 +45,22 @@
  #include "wireguard.h"
  #include "crypto.h"
  
@@ -24,7 +25,22 @@ diff -u a/wireguardif.c b/wireguardif.c
  #include <stdio.h> // TODO: Remove
  
  #define WIREGUARDIF_TIMER_MSECS 400
-@@ -64,7 +67,7 @@
+ 
+ 
++// NBL: never re-point a peer from an incoming packet. Its endpoint is its netbird-lite tag, fixed
++// when the peer is added, and the transport (direct path or relay) is chosen per send. Upstream
++// updates the endpoint before the replay check, so a replayed packet arriving on another peer's
++// path would send this peer's traffic there.
+ static void update_peer_addr(struct wireguard_peer *peer, const ip_addr_t *addr, u16_t port) {
+-	peer->ip = *addr;
+-	peer->port = port;
++	(void)peer;
++	(void)addr;
++	(void)port;
+ }
+ 
+ static struct wireguard_peer *peer_lookup_by_allowed_ip(struct wireguard_device *device, const ip4_addr_t *ipaddr) {
+@@ -64,7 +72,7 @@
  		tmp = &device->peers[x];
  		if (tmp->valid) {
  			for (y=0; y < WIREGUARD_MAX_SRC_IPS; y++) {
@@ -33,7 +49,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  					result = tmp;
  					break;
  				}
-@@ -81,11 +84,18 @@
+@@ -81,11 +89,18 @@
  static err_t wireguardif_peer_output(struct netif *netif, struct pbuf *q, struct wireguard_peer *peer) {
  	struct wireguard_device *device = (struct wireguard_device *)netif->state;
  	// Send to last know port, not the connect port
@@ -54,7 +70,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  	return udp_sendto(device->udp_pcb, q, ipaddr, port);
  }
  
-@@ -314,7 +324,7 @@
+@@ -314,7 +329,7 @@
  								ip_addr_copy_from_ip4(src_ip, iphdr->src);
  								for (x=0; x < WIREGUARD_MAX_SRC_IPS; x++) {
  									if (peer->allowed_source_ips[x].valid) {
@@ -63,7 +79,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  											src_ok = true;
  											header_len = PP_NTOHS(IPH_LEN(iphdr));
  											break;
-@@ -335,7 +345,8 @@
+@@ -335,7 +350,8 @@
  								// 5. If the plaintext packet has not been dropped, it is inserted into the receive queue of the wg0 interface.
  								if (src_ok) {
  									// Send packet to be process by LWIP
@@ -73,7 +89,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  									// pbuf is owned by IP layer now
  									pbuf = NULL;
  								}
-@@ -421,11 +432,11 @@
+@@ -421,11 +437,11 @@
  
  #if LWIP_IPV4
  	if (IP_IS_V4(addr) && (buflen >= 4)) {
@@ -87,7 +103,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  	if (IP_IS_V4(addr) && (buflen >= 16)) {
  		U16TO8_BIG(buf + result + 0, IP6_ADDR_BLOCK1(addr));
  		U16TO8_BIG(buf + result + 2, IP6_ADDR_BLOCK2(addr));
-@@ -773,7 +784,6 @@
+@@ -773,7 +789,6 @@
  	}
  
  	uint32_t t2 = wireguard_sys_now();
@@ -95,7 +111,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  
  	if (peer_index) {
  		if (peer) {
-@@ -871,10 +881,12 @@
+@@ -871,10 +886,12 @@
  		}
  	}
  
@@ -112,7 +128,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  }
  
  
-@@ -903,15 +915,16 @@
+@@ -903,15 +920,16 @@
  		if (wireguard_base64_decode(init_data->private_key, private_key, &private_key_len)
  				&& (private_key_len == WIREGUARD_PRIVATE_KEY_LEN)) {
  
@@ -133,7 +149,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  							udp_bind_netif(udp, init_data->bind_netif);
  						}
  						device->udp_pcb = udp;
-@@ -919,7 +932,6 @@
+@@ -919,7 +937,6 @@
  						uint32_t t1 = wireguard_sys_now();
  						if (wireguard_device_init(device, private_key)) {
  							uint32_t t2 = wireguard_sys_now();
@@ -141,7 +157,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  
  #if LWIP_CHECKSUM_CTRL_PER_NETIF
  							NETIF_SET_CHECKSUM_CTRL(netif, NETIF_CHECKSUM_ENABLE_ALL);
-@@ -935,7 +947,7 @@
+@@ -935,7 +952,7 @@
  							// NETIF_FLAG_LINK_UP is automatically set/cleared when at least one peer is connected
  							netif->flags = 0;
  
@@ -150,7 +166,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  
  							// Start a periodic timer for this wireguard device
  							sys_timeout(WIREGUARDIF_TIMER_MSECS, wireguardif_tmr, device);
-@@ -944,15 +956,15 @@
+@@ -944,15 +961,15 @@
  						} else {
  							mem_free(device);
  							device = NULL;
@@ -169,7 +185,7 @@ diff -u a/wireguardif.c b/wireguardif.c
  				}
  
  			} else {
-@@ -972,11 +984,11 @@
+@@ -972,11 +989,11 @@
  	memset(peer, 0, sizeof(struct wireguardif_peer));
  	// Caller must provide 'public_key'
  	peer->public_key = NULL;

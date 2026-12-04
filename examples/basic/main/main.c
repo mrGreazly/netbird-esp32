@@ -53,16 +53,17 @@ static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
-    char buf[640];
+    char buf[768];
     snprintf(buf, sizeof(buf),
              "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"peers\":%d,\"peers_up\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
-             "\"acl_pass\":%u,\"acl_drop\":%u,\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
+             "\"acl_pass\":%u,\"acl_drop\":%u,\"peers_p2p\":%d,\"p2p_rx\":%u,\"p2p_tx\":%u,\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u}\n",
              st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.peers, st.peers_up, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
-             (unsigned)st.acl_pass, (unsigned)st.acl_drop, (unsigned)esp_get_free_heap_size(),
-             (unsigned)esp_get_minimum_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+             (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.peers_p2p, (unsigned)st.p2p_rx, (unsigned)st.p2p_tx,
+             (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
              stack_reserve("nbl_ctrl"), stack_reserve("nbl_relay"), stack_reserve("tiT"), stack_reserve("main"));
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
@@ -247,8 +248,8 @@ void app_main(void)
     for (;;) {
         nbl_status_t st;
         nbl_get_status(&st);
-        ESP_LOGI(TAG, "state=%d ip=%s signal=%d relay=%d peers=%d/%d rx=%u tx=%u acl=%u/%u heap=%u min=%u err='%s'", st.state,
-                 st.ip, st.signal_up, st.relay_up, st.peers_up, st.peers, (unsigned)st.relay_rx, (unsigned)st.relay_tx,
+        ESP_LOGI(TAG, "state=%d ip=%s signal=%d relay=%d peers=%d/%d p2p=%d rx=%u tx=%u acl=%u/%u heap=%u min=%u err='%s'", st.state,
+                 st.ip, st.signal_up, st.relay_up, st.peers_up, st.peers, st.peers_p2p, (unsigned)st.relay_rx, (unsigned)st.relay_tx,
                  (unsigned)st.acl_pass, (unsigned)st.acl_drop, (unsigned)esp_get_free_heap_size(),
                  (unsigned)esp_get_minimum_free_heap_size(), st.last_error);
         vTaskDelay(pdMS_TO_TICKS(10000));

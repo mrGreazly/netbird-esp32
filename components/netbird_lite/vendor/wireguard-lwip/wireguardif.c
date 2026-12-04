@@ -53,9 +53,14 @@ extern err_t nbl_wg_transport_send(u16_t peer_slot, struct pbuf *q);
 #define WIREGUARDIF_TIMER_MSECS 400
 
 
+// NBL: never re-point a peer from an incoming packet. Its endpoint is its netbird-lite tag, fixed
+// when the peer is added, and the transport (direct path or relay) is chosen per send. Upstream
+// updates the endpoint before the replay check, so a replayed packet arriving on another peer's
+// path would send this peer's traffic there.
 static void update_peer_addr(struct wireguard_peer *peer, const ip_addr_t *addr, u16_t port) {
-	peer->ip = *addr;
-	peer->port = port;
+	(void)peer;
+	(void)addr;
+	(void)port;
 }
 
 static struct wireguard_peer *peer_lookup_by_allowed_ip(struct wireguard_device *device, const ip4_addr_t *ipaddr) {
