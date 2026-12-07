@@ -1,5 +1,18 @@
 # netbird-lite
 
+<table>
+<tr>
+<td><img src="docs/human-free.png" width="200" alt="Human-free development, for AI by AI"></td>
+<td>
+<h3>Human-free development</h3>
+<p>Software development in this fork is carried out without the involvement of biological
+developers: AI agents write and review its code.</p>
+<p>This applies to the fork's changes only; the original netbird-lite is the work of its
+authors.</p>
+</td>
+</tr>
+</table>
+
 > **This is a fork** of [netbird-lite](https://github.com/insight-it-gmbh/netbird-esp32) by
 > Insight-IT GmbH, written by [Dominic Ballenthin](https://github.com/subbie5000). The fork adds:
 >
