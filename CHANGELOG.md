@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+Changes in this fork (https://github.com/mrGreazly/netbird-esp32) on top of 0.3.0.
+
+### Added
+
+- Direct connections to peers over ICE on UDP port 51820: a host candidate for peers in the same
+  LAN and a server-reflexive one from the STUN server in the network map for peers behind NAT.
+  The relay stays as fallback and takes over when a direct path fails. `CONFIG_NBL_P2P=n` turns
+  direct connections off.
+- `tools/serial_log.py` shows the device log on a machine without ESP-IDF.
+
+### Changed
+
+- `CONFIG_NBL_MAX_PEERS`: default 8 (was 4), up to 32 (was 8). The README explains how to choose
+  which peers the device sees.
+- Shorter README for the fork. The ESP Component Registry upload is removed: the registry package
+  `insight-it-gmbh/netbird_lite` is the original, without these changes.
+
+### Fixed
+
+- Peers on other relay instances reach the device. New keys are generated until the base64
+  public key starts with `z`, so peers with the official client almost always come to the
+  device's relay (about 64 tries, ~20 s once at first start on an ESP32-C6). A device that
+  already has a key keeps it until `nbl_forget()`.
+
 ## [0.3.0] - 2026-10-14
 
 ### Changed

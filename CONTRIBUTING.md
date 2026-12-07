@@ -19,8 +19,9 @@ Thanks for helping. A few rules keep this small client small and safe.
   "any".
 - **Bounded memory.** Every buffer that a server or peer can grow has a hard limit; exceeding it drops
   the message or closes the connection, it never grows the heap without bound.
-- **Wire compatibility.** Message names, field names and field numbers in `proto/` match upstream
-  NetBird. Do not renumber; add fields only as they exist upstream.
+- **Wire compatibility.** Message names, field names and field numbers in
+  `components/netbird_lite/proto/` match upstream NetBird. Do not renumber; add fields only as
+  they exist upstream.
 - **Vendored code** (`components/netbird_lite/vendor/`) stays as close to upstream as possible.
   Every change to wireguard-lwip must be reflected in `NBL-PATCH.diff` (the exact diff against the
   upstream commit named in its header).
@@ -35,5 +36,7 @@ licensed under the same terms (section 5 of the license).
 ## Reporting bugs
 
 Please include the ESP-IDF version, the chip, the NetBird server version, and the log of the
-`nbl`, `nbl_relay` and `nbl_h2` tags. Security issues: please use GitHub's private
-*Report a vulnerability* function instead of a public issue.
+`nbl`, `nbl_relay` and `nbl_h2` tags, as an issue at
+https://github.com/mrGreazly/netbird-esp32/issues. Security issues: please use GitHub's private
+*Report a vulnerability* function there instead of a public issue. Problems that also exist in
+the original project belong to https://github.com/insight-it-gmbh/netbird-esp32 as well.

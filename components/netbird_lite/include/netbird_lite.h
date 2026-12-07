@@ -77,11 +77,13 @@ typedef struct {
     uint32_t p2p_rx, p2p_tx;     /* WireGuard packets over direct paths */
 } nbl_status_t;
 
-/** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a
- *  network connection. Can be called once: later calls, also after nbl_stop(), return
- *  ESP_ERR_INVALID_STATE (a restart needs a reboot). Errors: ESP_ERR_INVALID_ARG (URL missing,
- *  malformed or longer than 127 characters, setup key longer than 63), an NVS error if the stored
- *  device key cannot be read (state NBL_FATAL), ESP_ERR_NO_MEM. */
+/** Starts the client tasks and returns; connecting happens in the background. On the first start
+ *  it generates the device key before returning (about 64 tries, ~20 s on an ESP32-C6).
+ *  Requires nvs_flash_init() and esp_netif with a network connection. Can be called once: later
+ *  calls, also after nbl_stop(), return ESP_ERR_INVALID_STATE (a restart needs a reboot).
+ *  Errors: ESP_ERR_INVALID_ARG (URL missing, malformed or longer than 127 characters, setup key
+ *  longer than 63), an NVS error if the stored device key cannot be read (state NBL_FATAL),
+ *  ESP_ERR_NO_MEM. */
 esp_err_t nbl_start(const nbl_config_t *cfg);
 /** Signals the tasks to stop and returns without waiting. Partial implementation: the WireGuard netif
  *  stays in place, and nbl_start() cannot be called again before a reboot. */
