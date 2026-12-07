@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // WireGuard as an lwIP network interface (wireguard-lwip). Transport: the direct path of a peer
 // (nbl_p2p) if it has one, otherwise the NetBird relay.
 #pragma once

@@ -10,7 +10,8 @@ To reproduce the vendored copy, run "patch -p1 < NBL-PATCH.diff" in a copy of up
   - WIREGUARD_MAX_PEERS / WIREGUARD_MAX_SRC_IPS can be overridden at build time
   - the timer never takes the netif link down: lwIP routes around link-down netifs, so VPN
     traffic would leave unencrypted via the default route while no peer has a session
-  - a peer's endpoint (its netbird-lite tag) is never re-pointed by incoming packets
+  - a peer's endpoint (its netbird-lite tag) is never re-pointed by incoming packets (changed in
+    the mrGreazly/netbird-esp32 fork)
 
 diff -u a/wireguardif.c b/wireguardif.c
 --- a/wireguardif.c

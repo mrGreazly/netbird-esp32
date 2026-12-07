@@ -1,3 +1,4 @@
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // Minimal subset of NetBird shared/management/proto/management.proto (v0.80.0).
 // Field numbers, types and field names match the original to keep the wire format compatible
 // (enum value names carry an RP_/RD_/RA_ prefix for C, PortRange is PortInfo.Range upstream).

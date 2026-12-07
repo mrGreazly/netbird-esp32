@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // Decoding of a decrypted management SyncResponse into what netbird-lite uses: signal and relay
 // configuration, our address, the remote peers and the inbound firewall rules. Pure C on top of
 // nanopb, so it is unit-tested and fuzzed on the host (tests/host/test_rules.c, fuzz_wire.c).

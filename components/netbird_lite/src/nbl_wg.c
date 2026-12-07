@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 #include "nbl_wg.h"
 
 #include <stdatomic.h>

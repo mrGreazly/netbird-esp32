@@ -1,3 +1,4 @@
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // Host unit tests for nbl_netmap.c: firewall rule conversion (fail closed, DROP rules, truncation)
 // and the robustness of the SyncResponse decoder (routing peers, many relays, IPv6 prefixes, long
 // values). The messages are built with the nbl_wire.h writer and decoded through the real nanopb

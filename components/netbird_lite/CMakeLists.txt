@@ -1,3 +1,4 @@
+# Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 idf_component_register(
     SRCS
         "src/nbl_acl.c"

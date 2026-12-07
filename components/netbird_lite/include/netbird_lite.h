@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // netbird-lite: lightweight NetBird client for ESP32 (ESP-IDF >= 5.4)
 //
 //   Management (gRPC/HTTP2, NaCl box) -> login/sync -> peers, relay token, firewall rules

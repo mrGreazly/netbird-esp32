@@ -1,3 +1,4 @@
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // netbird-lite example: joins a NetBird network and serves HTTP over the overlay.
 //
 //   GET  /            short greeting with the NetBird address

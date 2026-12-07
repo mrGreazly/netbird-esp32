@@ -1,3 +1,4 @@
+// Changed in the mrGreazly/netbird-esp32 fork; see CHANGELOG.md.
 // Minimal subset of NetBird shared/signal/proto/signalexchange.proto (v0.80.0).
 syntax = "proto3";
 
